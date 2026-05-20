@@ -1,124 +1,142 @@
-AI-Powered Email Classification & Automation Workflow (n8n + Gmail API)
+# 📬 AI-Powered Email Classification & Automation Workflow
 
-This project is an automated email orchestration system built using n8n, Gmail API (OAuth2), and a custom LLM-based rule classifier.
-It classifies incoming emails into categories like:
+> **Automated email orchestration using n8n + Gmail API (OAuth2) + Claude LLM Classifier**
 
-hired
+---
 
-not_hired
+## 🧠 What This Does
 
-interview
+This project is a fully automated email pipeline that reads incoming Gmail messages, classifies them using a **Large Language Model (Claude)**, and executes the right action — all without any manual input.
 
-spam
+Emails are classified into:
 
-needs_review
+| Label | Meaning |
+|---|---|
+| `hired` | Offer letter or acceptance |
+| `not_hired` | Rejection email |
+| `interview` | Interview invite or scheduling request |
+| `spam` | Promotional / irrelevant email |
+| `needs_review` | Ambiguous — routed for manual review |
 
-Based on the classification, the system automatically performs the right action — such as labeling emails in Gmail, sending replies, or logging the details into Google Sheets.
+---
 
-🚀 Features
-⭐ Automatic Email Classification
+## 🚀 Features
 
-Uses an LLM-powered rule classifier to extract:
+### ⭐ LLM-Powered Email Classification
+Replaces brittle keyword rules with a Claude-based classifier that understands context, intent, and tone. For each email, it extracts:
+- Subject & sender
+- Email body content
+- Hiring intent and outcome
+- Confidence score (0.0 – 1.0)
+- One-sentence classification reason
 
-Subject
+### ⭐ Seamless Gmail Integration
+Via OAuth2 + Gmail API, the workflow can:
+- Add custom labels (`Hired`, `Not Hired`, `Interview`, `Spam`)
+- Modify threads
+- Send contextual auto-reply emails
 
-Sender
+### ⭐ Google Sheets Logging
+Every processed email is automatically appended to a `Log` sheet with timestamp, label, confidence, and LLM reason — ready for analytics.
 
-Email body
+### ⭐ Smart Workflow Routing
+n8n's Switch + IF nodes route each email to the correct automation branch based on label and confidence threshold (`≥ 0.9` for auto-action).
 
-Business keywords
+---
 
-Intent
+## 🧩 Architecture
 
-Outcome (hire / reject / interview / spam / unknown)
+```
+Gmail Trigger
+    → Preprocess (clean body, trim)
+    → LLM Classifier (Claude via Anthropic API)
+    → Parse LLM Response (extract label + confidence)
+    → Auto Action Gate (confidence ≥ 0.9?)
+    → Switch Label
+         ↘ hired        → Add "Hired" Gmail label    → Sheets Log
+         ↘ not_hired    → Add "Not Hired" Gmail label → Sheets Log
+         ↘ interview    → Auto Reply + Label          → Sheets Log
+         ↘ spam         → Add "Spam" Gmail label      → Sheets Log
+         ↘ needs_review → Manual Review Branch        → Sheets Log
+```
 
-⭐ Seamless Gmail Integration
+---
 
-Using OAuth2 + Gmail API, the automation can:
+## 🧰 Tech Stack
 
-Add labels
+| Tool | Purpose |
+|---|---|
+| **n8n** | Workflow orchestration |
+| **Gmail API (OAuth2)** | Email access, labeling, sending replies |
+| **Google Sheets API** | Logging & analytics |
+| **Claude (Anthropic API)** | LLM email classification |
+| **JavaScript** | Preprocessing & response parsing |
 
-Modify threads
+---
 
-Send auto-reply emails
+## 📂 Repository Contents
 
-Handle interview-related responses
+```
+├── workflow.json      # Importable n8n workflow (LLM version)
+└── README.md          # This file
+```
 
-⭐ Google Sheets Logging
+---
 
-Every processed email is automatically logged for analytics.
+## 🛠️ Setup Instructions
 
-⭐ Smart Workflow Routing
+### 1. Import Workflow into n8n
+```
+n8n → Workflows → Import from File → select workflow.json
+```
 
-Using n8n’s Switch node + IF logic, the system precisely routes emails to the correct automation:
+### 2. Set Up Anthropic API Credential
+1. Go to **n8n → Credentials → New → Header Auth**
+2. Header Name: `x-api-key`
+3. Header Value: your Anthropic API key (`sk-ant-...`)
+4. In the `LLM Classifier` node, link this credential
 
-Label	Action
-hired	Add “Hired” label
-not_hired	Add “Not Hired” label
-interview	Auto reply + add label
-spam	Add “Spam” label
-needs_review	Route to manual review
-🧠 Tech Stack
+### 3. Set Up Gmail OAuth2 Credentials
+1. Enable **Gmail API** in [Google Cloud Console](https://console.cloud.google.com)
+2. Create an OAuth 2.0 Client ID (Web application)
+3. Add your n8n redirect URL (e.g. `https://your-n8n.com/rest/oauth2-credential/callback`)
+4. Add to n8n Credentials as `Gmail OAuth2`
 
-n8n – Workflow Orchestration
+### 4. Configure Google Sheets
+1. Create a Google Sheet with a tab named `Log`
+2. Add column headers in row 1:
 
-Gmail API (OAuth2) – Email access, labeling, sending
+   `Timestamp | Subject | Label | Confidence | LLM Reason | Message ID`
 
-Google Sheets API – Logging
+3. Share the sheet with your Google service account (if using service credentials)
+4. Paste the Sheet ID into the `Google Sheets Append Log` node
 
-Large Language Model – Email content classification
+---
 
-JavaScript – Preprocessing & automation logic
+## 🎯 Future Enhancements
 
-🧩 Project Architecture
-Gmail Trigger → Preprocessing → AI Classifier → Auto Action Decision → Switch Router  
-     ↘ (hired)       → Add Gmail Label  
-     ↘ (not_hired)  → Add Gmail Label  
-     ↘ (interview)  → Auto Reply + Label  
-     ↘ (spam)       → Add Gmail Label  
-     ↘ (needs_review) → Send to Review Branch  
-All → Google Sheets Log
+- [ ] Sentiment analysis layer on top of classification
+- [ ] Auto-generate candidate summaries for HR review
+- [ ] Slack / Telegram notifications on high-priority emails
+- [ ] Deploy on n8n Cloud or a self-hosted VM
+- [ ] Dashboard UI for classification analytics
 
-📂 Repository Contents
+---
 
-✔️ workflow.json — Exported n8n workflow
-✔️ README.md — Documentation (this file)
+## 💡 Why This Project Matters
 
-🛠️ Setup Instructions
-1. Import the workflow into n8n
+This is a real-world automation pattern applicable across **HR & recruitment, sales outreach sorting, and customer support triage**.
 
-Navigate to:
-n8n → Import from File → Select the JSON file
+It demonstrates practical skills in:
+- **AI/LLM integration** (Anthropic API, structured prompting, JSON extraction)
+- **Workflow automation** (n8n, conditional routing, polling triggers)
+- **API integration** (Gmail OAuth2, Google Sheets, REST)
+- **Production-grade engineering** (error handling, confidence thresholds, fallback branches)
 
-2. Create Gmail OAuth2 Credentials
+---
 
-Enable Gmail API → Create OAuth ID → Add redirect URL
-Add this into n8n Credentials.
+## 👩‍💻 Author
 
-3. Configure Google Sheets Access
+**Moturi Vaishnavi**
 
-Create a sheet named Log
-Share with service account email (if using service credentials)
-
-🎯 Future Enhancements
-
-Add sentiment analysis
-
-Auto-create candidate summaries
-
-Add Slack/Telegram notifications
-
-Deploy workflow on n8n cloud or VM
-
-💡 Why This Project Matters
-
-This is a real-world automation used in HR, recruitment, sales email sorting, and customer support.
-It shows AI engineering + automation + API integration — perfect for demonstrating practical experience.
-
-Screenshot of workflow:
-<img width="1265" height="537" alt="image" src="https://github.com/user-attachments/assets/a61b9c5b-2227-4976-a6cb-b33e375c272e" />
-
-
-👩‍💻 Author
-
-Moturi Vaishnavi
+Built as a portfolio project showcasing AI engineering + automation + API integration skills.

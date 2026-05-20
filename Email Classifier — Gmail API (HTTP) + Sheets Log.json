@@ -1,5 +1,5 @@
 {
-  "name": "Email Classifier — Gmail API (HTTP) + Sheets Log",
+  "name": "Email Classifier — LLM (Claude) + Sheets Log",
   "nodes": [
     {
       "parameters": {
@@ -15,10 +15,7 @@
       "name": "Gmail Trigger",
       "type": "n8n-nodes-base.gmailTrigger",
       "typeVersion": 1,
-      "position": [
-        -1408,
-        272
-      ],
+      "position": [-1408, 272],
       "id": "f44e8cc2-e5f5-40e0-a9b9-82c98b0b9ce4",
       "credentials": {
         "gmailOAuth2": {
@@ -37,10 +34,7 @@
       "name": "Set Test Email",
       "type": "n8n-nodes-base.set",
       "typeVersion": 1,
-      "position": [
-        -1184,
-        272
-      ],
+      "position": [-1184, 272],
       "id": "224b2db8-0557-4c0b-8962-97ac49e82f8e"
     },
     {
@@ -50,42 +44,56 @@
       "name": "Preprocess",
       "type": "n8n-nodes-base.function",
       "typeVersion": 1,
-      "position": [
-        -960,
-        272
-      ],
+      "position": [-960, 272],
       "id": "93ad1b43-d2b5-4a7e-9149-31eb2b4b2967"
     },
     {
       "parameters": {
-        "functionCode": "// Rule Classifier - copies incoming JSON, sets label & confidence, normalizes label\nconst keywordsMap = [\n  { label: 'hired', keywords: ['congratulations', 'we are pleased to offer', 'offer', 'welcome aboard', 'offer letter'] },\n  { label: 'not_hired', keywords: ['regret to inform', 'unfortunately', 'not selected', 'not moving forward', 'unable to offer'] },\n  { label: 'interview', keywords: ['interview', 'schedule', 'time slot', 'zoom', 'can you join', 'availability'] },\n  { label: 'spam', keywords: ['unsubscribe', 'free', 'click here', 'win money', 'act now'] }\n];\n\nfor (const item of items) {\n  const text = (item.json.body_for_classification || item.json.snippet || '').toLowerCase();\n  let found = false;\n  for (const map of keywordsMap) {\n    for (const kw of map.keywords) {\n      if (text.includes(kw)) {\n        item.json.label = map.label;\n        item.json.confidence = 0.95;\n        found = true;\n        break;\n      }\n    }\n    if (found) break;\n  }\n  if (!found) {\n    item.json.label = 'needs_review';\n    item.json.confidence = 0.0;\n  }\n  // Normalize label string (lowercase, underscores)\n  if (item.json.label) {\n    item.json.label = String(item.json.label).toLowerCase().trim().replace(/\\s+/g, '_');\n  }\n}\nreturn items;\n"
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "requestMethod": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "jsonParameters": true,
+        "options": {},
+        "headerParametersJson": "{\n  \"x-api-key\": \"{{$credentials.httpHeaderAuth.value}}\",\n  \"anthropic-version\": \"2023-06-01\",\n  \"content-type\": \"application/json\"\n}",
+        "bodyParametersJson": "={\n  \"model\": \"claude-haiku-4-5-20251001\",\n  \"max_tokens\": 256,\n  \"system\": \"You are an email classifier for job applications. Classify the email into exactly one of these labels:\\n- hired: offer letter or acceptance email\\n- not_hired: rejection email\\n- interview: interview invitation or scheduling request\\n- spam: unsolicited promotional or irrelevant email\\n- needs_review: anything that does not clearly fit the above\\n\\nRespond ONLY with a valid JSON object, no markdown, no explanation. Format:\\n{\\\"label\\\": \\\"<label>\\\", \\\"confidence\\\": <0.0-1.0>, \\\"reason\\\": \\\"<one sentence>\\\"}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Subject: {{$json[\\\"subject\\\"]}}\\n\\nBody:\\n{{$json[\\\"body_for_classification\\\"]}}\"\n    }\n  ]\n}"
       },
-      "name": "Rule Classifier",
-      "type": "n8n-nodes-base.function",
+      "name": "LLM Classifier",
+      "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 1,
-      "position": [
-        -736,
-        272
-      ],
-      "id": "248cbc60-96af-46d2-b220-e7df9d223203"
+      "position": [-736, 272],
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_ANTHROPIC_CRED_ID",
+          "name": "Anthropic API Key"
+        }
+      }
     },
     {
       "parameters": {
-        "functionCode": "for (const item of items) {\n  const conf = Number(item.json.confidence || 0);\n  item.json.auto_action = (conf >= 0.9 && item.json.label && item.json.label !== 'needs_review');\n\n  // Ensure threadId & messageId stay intact\n  item.json.threadId = item.json.threadId || item.json.thread_id || item.json.thread || null;\n  item.json.messageId = item.json.id || item.json.messageId || item.json.message_id || null;\n\n  item.json._processed_at = new Date().toISOString();\n}\nreturn items;\n"
+        "functionCode": "for (const item of items) {\n  try {\n    // Claude returns: { content: [{ type: 'text', text: '{...}' }] }\n    const rawContent = item.json.content;\n    let parsedLLM = null;\n\n    if (Array.isArray(rawContent)) {\n      const textBlock = rawContent.find(b => b.type === 'text');\n      if (textBlock && textBlock.text) {\n        // Strip accidental markdown fences if any\n        const cleaned = textBlock.text.replace(/```json|```/g, '').trim();\n        parsedLLM = JSON.parse(cleaned);\n      }\n    }\n\n    if (parsedLLM && parsedLLM.label) {\n      item.json.label = String(parsedLLM.label).toLowerCase().trim().replace(/\\s+/g, '_');\n      item.json.confidence = Number(parsedLLM.confidence) || 0.0;\n      item.json.llm_reason = parsedLLM.reason || '';\n    } else {\n      item.json.label = 'needs_review';\n      item.json.confidence = 0.0;\n      item.json.llm_reason = 'LLM response could not be parsed';\n    }\n  } catch (e) {\n    item.json.label = 'needs_review';\n    item.json.confidence = 0.0;\n    item.json.llm_reason = 'Parse error: ' + e.message;\n  }\n}\nreturn items;\n"
+      },
+      "name": "Parse LLM Response",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [-512, 272],
+      "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901"
+    },
+    {
+      "parameters": {
+        "functionCode": "for (const item of items) {\n  const conf = Number(item.json.confidence || 0);\n  item.json.auto_action = (conf >= 0.9 && item.json.label && item.json.label !== 'needs_review');\n\n  item.json.threadId = item.json.threadId || item.json.thread_id || item.json.thread || null;\n  item.json.messageId = item.json.id || item.json.messageId || item.json.message_id || null;\n\n  item.json._processed_at = new Date().toISOString();\n}\nreturn items;\n"
       },
       "name": "Auto Action Gate",
       "type": "n8n-nodes-base.function",
       "typeVersion": 1,
-      "position": [
-        -512,
-        272
-      ],
+      "position": [-288, 272],
       "id": "01379814-6289-4983-b5f7-2a94f4dbcd70"
     },
     {
       "parameters": {
         "dataType": "string",
-        "value1": "={{$json[\"label\"] || ''}}\n",
+        "value1": "={{$json[\"label\"] || ''}}",
         "rules": {
           "rules": [
             {
@@ -109,10 +117,7 @@
       "name": "Switch Label",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 1,
-      "position": [
-        -288,
-        240
-      ],
+      "position": [-64, 240],
       "id": "69aeda98-cd64-4f0a-bc54-028d82cd6f98"
     },
     {
@@ -129,10 +134,7 @@
       "name": "If AutoAction (hired)",
       "type": "n8n-nodes-base.if",
       "typeVersion": 1,
-      "position": [
-        -64,
-        -16
-      ],
+      "position": [160, -16],
       "id": "91b4445a-8afc-419d-b9f1-5eab175e5062"
     },
     {
@@ -149,10 +151,7 @@
       "name": "If AutoAction (not_hired)",
       "type": "n8n-nodes-base.if",
       "typeVersion": 1,
-      "position": [
-        -64,
-        176
-      ],
+      "position": [160, 176],
       "id": "41b7285c-e90b-4987-9639-855cbb3210f7"
     },
     {
@@ -160,7 +159,7 @@
         "conditions": {
           "boolean": [
             {
-              "value1": "={{$json[\"auto_action\"]}}\n",
+              "value1": "={{$json[\"auto_action\"]}}",
               "value2": true
             }
           ]
@@ -169,10 +168,7 @@
       "name": "If AutoAction (interview)",
       "type": "n8n-nodes-base.if",
       "typeVersion": 1,
-      "position": [
-        -64,
-        368
-      ],
+      "position": [160, 368],
       "id": "139c3d9f-99a0-46fc-bedc-631b4d0aa39e"
     },
     {
@@ -189,10 +185,7 @@
       "name": "If AutoAction (spam)",
       "type": "n8n-nodes-base.if",
       "typeVersion": 1,
-      "position": [
-        -64,
-        560
-      ],
+      "position": [160, 560],
       "id": "242c08ab-11f9-4fb1-9a8c-938d3c23f8a9"
     },
     {
@@ -202,15 +195,12 @@
         "url": "https://gmail.googleapis.com/gmail/v1/users/me/labels",
         "jsonParameters": true,
         "options": {},
-        "bodyParametersJson": "{\n  \"headers\": {\n    \"Content-Type\": \"application/json\"\n  },\n  \"body\": {\n    \"name\": \"Hired\",\n    \"labelListVisibility\": \"labelShow\",\n    \"messageListVisibility\": \"show\"\n  }\n}\n"
+        "bodyParametersJson": "{\n  \"name\": \"Hired\",\n  \"labelListVisibility\": \"labelShow\",\n  \"messageListVisibility\": \"show\"\n}"
       },
       "name": "HTTP Add Label - Hired",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 1,
-      "position": [
-        160,
-        -16
-      ],
+      "position": [384, -16],
       "id": "563fa37a-543b-4f83-910b-8ece28f4b0ae",
       "credentials": {
         "oAuth2Api": {
@@ -226,16 +216,13 @@
         "url": "https://gmail.googleapis.com/gmail/v1/users/me/labels",
         "jsonParameters": true,
         "options": {},
-        "bodyParametersJson": "{\n  \"name\": \"Not Hired\",\n  \"labelListVisibility\": \"labelShow\",\n  \"messageListVisibility\": \"show\"\n}\n",
-        "headerParametersJson": "{ \"Content-Type\": \"application/json\"}"
+        "bodyParametersJson": "{\n  \"name\": \"Not Hired\",\n  \"labelListVisibility\": \"labelShow\",\n  \"messageListVisibility\": \"show\"\n}",
+        "headerParametersJson": "{\"Content-Type\": \"application/json\"}"
       },
       "name": "HTTP Add Label - Not Hired",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 1,
-      "position": [
-        160,
-        176
-      ],
+      "position": [384, 176],
       "id": "06b0081e-70eb-4fef-8519-d962eafca3e4",
       "credentials": {
         "oAuth2Api": {
@@ -248,12 +235,12 @@
       "parameters": {
         "resource": "message",
         "operation": "reply",
-        "threadId": "=$json[\"threadId\"]\n",
+        "threadId": "={{$json[\"threadId\"]}}",
         "messageId": "={{$json[\"id\"]}}",
-        "subject": "=={{ 'Re: ' + ($json[\"subject\"] || '') }}\n",
+        "subject": "={{'Re: ' + ($json[\"subject\"] || '')}}",
         "includeHtml": true,
-        "htmlMessage": "<p>Hi,</p> <p>Thanks — I received your email about \"<strong>{{$json[\"subject\"] || ''}}</strong>\". I will review and get back to you soon.</p> <p>Best,<br/>Your Name</p>",
-        "message": "Hi,  Thanks — I received your email about \"{{$json[\"subject\"] || ''}}\". I will review and get back to you soon.  Best, Your Name",
+        "htmlMessage": "<p>Hi,</p><p>Thanks — I received your email about \"<strong>{{$json[\"subject\"] || ''}}</strong>\". I will review and get back to you soon.</p><p>Best,<br/>Your Name</p>",
+        "message": "Hi, Thanks — I received your email about \"{{$json[\"subject\"] || ''}}\". I will review and get back to you soon. Best, Your Name",
         "toList": [
           "={{$json[\"payload\"]?.headers?.filter(h => h.name === 'From')[0]?.value || $json[\"from\"] || ''}}"
         ],
@@ -262,10 +249,7 @@
       "name": "Gmail Reply - Interview",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 1,
-      "position": [
-        160,
-        368
-      ],
+      "position": [384, 368],
       "id": "74da5f8b-9407-4dc0-82a4-016fdfdf242d",
       "credentials": {
         "gmailOAuth2": {
@@ -281,16 +265,13 @@
         "url": "https://gmail.googleapis.com/gmail/v1/users/me/labels",
         "jsonParameters": true,
         "options": {},
-        "bodyParametersJson": "{\n  \"name\": \"Spam\",\n  \"labelListVisibility\": \"labelShow\",\n  \"messageListVisibility\": \"show\"\n}\n",
+        "bodyParametersJson": "{\n  \"name\": \"Spam\",\n  \"labelListVisibility\": \"labelShow\",\n  \"messageListVisibility\": \"show\"\n}",
         "headerParametersJson": "{\"Content-Type\": \"application/json\"}"
       },
       "name": "HTTP Add Label - Spam",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 1,
-      "position": [
-        160,
-        560
-      ],
+      "position": [384, 560],
       "id": "463899d8-7bcc-4f54-8ec0-399b650e817e",
       "credentials": {
         "oAuth2Api": {
@@ -308,10 +289,7 @@
       "name": "Get Gmail Labels",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 1,
-      "position": [
-        -64,
-        752
-      ],
+      "position": [160, 752],
       "id": "913b08a7-8a95-4c85-9bcb-ee9eaf31d32e",
       "credentials": {
         "oAuth2Api": {
@@ -325,16 +303,13 @@
         "authentication": "oAuth2",
         "operation": "append",
         "sheetId": "1IKVkt42G1dcGYEQdvpnKeEme3G4AZaasSc7TZvxOCb8",
-        "range": "Log!A:E",
+        "range": "Log!A:F",
         "options": {}
       },
       "name": "Google Sheets Append Log",
       "type": "n8n-nodes-base.googleSheets",
       "typeVersion": 1,
-      "position": [
-        384,
-        368
-      ],
+      "position": [608, 368],
       "id": "9f09ca24-79ee-41f7-aca3-ba7cfd65343c",
       "credentials": {
         "googleSheetsOAuth2Api": {
@@ -348,216 +323,86 @@
       "name": "Needs Review Branch",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
-      "position": [
-        160,
-        752
-      ],
+      "position": [384, 752],
       "id": "04ece349-61ab-4388-a0c8-052800c7f8d9"
     }
   ],
   "pinData": {},
   "connections": {
     "Gmail Trigger": {
-      "main": [
-        [
-          {
-            "node": "Set Test Email",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Set Test Email", "type": "main", "index": 0 }]]
     },
     "Set Test Email": {
-      "main": [
-        [
-          {
-            "node": "Preprocess",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Preprocess", "type": "main", "index": 0 }]]
     },
     "Preprocess": {
-      "main": [
-        [
-          {
-            "node": "Rule Classifier",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "LLM Classifier", "type": "main", "index": 0 }]]
     },
-    "Rule Classifier": {
-      "main": [
-        [
-          {
-            "node": "Auto Action Gate",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+    "LLM Classifier": {
+      "main": [[{ "node": "Parse LLM Response", "type": "main", "index": 0 }]]
+    },
+    "Parse LLM Response": {
+      "main": [[{ "node": "Auto Action Gate", "type": "main", "index": 0 }]]
     },
     "Auto Action Gate": {
-      "main": [
-        [
-          {
-            "node": "Switch Label",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Switch Label", "type": "main", "index": 0 }]]
     },
     "Switch Label": {
       "main": [
-        [
-          {
-            "node": "If AutoAction (hired)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "If AutoAction (not_hired)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "If AutoAction (interview)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        []
+        [{ "node": "If AutoAction (hired)", "type": "main", "index": 0 }],
+        [{ "node": "If AutoAction (not_hired)", "type": "main", "index": 0 }],
+        [{ "node": "If AutoAction (interview)", "type": "main", "index": 0 }],
+        [{ "node": "If AutoAction (spam)", "type": "main", "index": 0 }]
       ]
     },
     "If AutoAction (hired)": {
       "main": [
-        [
-          {
-            "node": "HTTP Add Label - Hired",
-            "type": "main",
-            "index": 0
-          }
-        ]
+        [{ "node": "HTTP Add Label - Hired", "type": "main", "index": 0 }],
+        []
       ]
     },
     "HTTP Add Label - Hired": {
-      "main": [
-        [
-          {
-            "node": "Google Sheets Append Log",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Google Sheets Append Log", "type": "main", "index": 0 }]]
     },
     "If AutoAction (not_hired)": {
       "main": [
-        [
-          {
-            "node": "HTTP Add Label - Not Hired",
-            "type": "main",
-            "index": 0
-          }
-        ]
+        [{ "node": "HTTP Add Label - Not Hired", "type": "main", "index": 0 }],
+        []
       ]
     },
     "HTTP Add Label - Not Hired": {
-      "main": [
-        [
-          {
-            "node": "Google Sheets Append Log",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Google Sheets Append Log", "type": "main", "index": 0 }]]
     },
     "If AutoAction (interview)": {
       "main": [
-        [
-          {
-            "node": "Gmail Reply - Interview",
-            "type": "main",
-            "index": 0
-          }
-        ],
+        [{ "node": "Gmail Reply - Interview", "type": "main", "index": 0 }],
         []
       ]
     },
     "Gmail Reply - Interview": {
-      "main": [
-        [
-          {
-            "node": "Google Sheets Append Log",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Google Sheets Append Log", "type": "main", "index": 0 }]]
     },
     "If AutoAction (spam)": {
       "main": [
-        [
-          {
-            "node": "HTTP Add Label - Spam",
-            "type": "main",
-            "index": 0
-          }
-        ],
+        [{ "node": "HTTP Add Label - Spam", "type": "main", "index": 0 }],
         []
       ]
     },
     "HTTP Add Label - Spam": {
-      "main": [
-        [
-          {
-            "node": "Google Sheets Append Log",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Needs Review Branch": {
-      "main": [
-        [
-          {
-            "node": "Google Sheets Append Log",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Google Sheets Append Log", "type": "main", "index": 0 }]]
     },
     "Get Gmail Labels": {
-      "main": [
-        [
-          {
-            "node": "Needs Review Branch",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Needs Review Branch", "type": "main", "index": 0 }]]
+    },
+    "Needs Review Branch": {
+      "main": [[{ "node": "Google Sheets Append Log", "type": "main", "index": 0 }]]
     }
   },
   "active": true,
-  "settings": {
-    "executionOrder": "v1"
-  },
-  "versionId": "1beb5353-12e4-4b31-8f54-20548d28a653",
+  "settings": { "executionOrder": "v1" },
+  "versionId": "2cfc6464-23f5-5c42-9g65-31659e39b764",
   "meta": {
-    "templateCredsSetupCompleted": true,
+    "templateCredsSetupCompleted": false,
     "instanceId": "63baa233994c5e39c8c225c9ea0f1df2e1586bca17896c42b8ff7809c0bb2683"
   },
   "id": "6OB043iu65kDCSPm",
